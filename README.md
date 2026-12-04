@@ -113,3 +113,9 @@ battery change = net × elapsed simulation seconds / 120
 
 ## HELIOS Web 3.4.0 — Shader Optimization
 - البناء 13. مظلل الأرض المرجعي محفوظ، ومحسّن مستقل يتجاوز حسابات البديل الإجرائي عند توفر الخرائط المناسبة. اختيار مستقل في الإعدادات؛ عودة للمرجعي إذا تعذر بناء المحسّن. لا تخفيض للدقة أو الهندسة. JSON يضيف حالة الخرائط والمظلل وتوقيت التحميل/رفع CPU وعدّ رسم الأرض. [FT-005](docs/field-tests/FT-005-protocol.md). اختبار المقارنة البصرية أضيف؛ نتيجة Chromium والميدان غير مؤكدة عند الالتزام. Android 2.0 دون تغيير.
+
+## HELIOS Web 3.5.0 — Lunar observatory (build 14)
+- القمر مجسم كروي داخل المشهد، بخريطة سطحية حقيقية من NASA Scientific Visualization Studio (LRO/LROC وLOLA)، بدقة 2048×1024. المصدر: [CGI Moon Kit](https://svs.gsfc.nasa.gov/4720/) (`lroc_color_2k.jpg`). Credits: NASA Scientific Visualization Studio; Ernie Wright; Noah Petro (NASA/GSFC).
+- [النسخة الوسيطة للخريطة](https://github.com/sudoaanish/COSMOS/blob/main/assets/textures/moon-lroc-2k.jpg)، SHA-1 لملف Git: `ed05d2cbce6b1258bc06d0f74ed8bb05851a6a55`. يذكر توثيق المصدر الوسيط أنها نسخة غير معدلة؛ لم تتحقق المطابقة الثنائية مع خادم NASA مباشرة. تم تضمين JPEG في `assets/moon-lroc.js` بصيغة Base64 للتشغيل المحلي دون اتصال. الخريطة مهيأة للعرض وليست منتج قياس علمي.
+- الإعدادات ← منظور الكاميرا ← القمر. إضاءة اتجاهية من الشمس، عرض رمادي صريح إذا تعذر تحميل الصورة، حالة تحميل مستقلة وبيان في JSON. نصف القطر النسبي تقريبي والمسافات والموقع تمثيلية؛ لا محاكاة مدار أو تضاريس ارتفاع أو خسوف حقيقي.
+- اختبار Chromium أضيف للتحقق من تحميل الخريطة والمنظور والتقاط `moon.png`؛ نتيجة التنفيذ غير مؤكدة عند الالتزام. Android 2.0 دون تغيير.

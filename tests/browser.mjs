@@ -159,6 +159,7 @@ async function setup(viewport,mobile=false,fallback=false){
   await page.goto(url);
   await page.waitForFunction(()=>document.querySelector('#renderStatus').textContent.includes('جاهز'),{},{timeout:30000});
   await page.waitForFunction(()=>document.querySelector('#earthStatus').textContent.includes('3/3'),{},{timeout:30000});
+  await page.waitForFunction(()=>document.querySelector('#moonStatus').textContent.includes('2048×1024'),{},{timeout:30000});
   return page;
 }
 async function matrix(page){await page.waitForFunction(()=>Array.isArray(window.__testVP));return page.evaluate(()=>window.__testVP.slice());}
@@ -271,7 +272,7 @@ async function downloadSession(page){
   assert.match(download.suggestedFilename(),/^helios-.*\.json$/);
   const data=JSON.parse(await readFile(await download.path(),'utf8'));
   assert.equal(data.schema,'helios.session.v1');
-  assert.equal(data.app.version,'3.4.0');assert.equal(data.app.build,'13');
+  assert.equal(data.app.version,'3.5.0');assert.equal(data.app.build,'14');
   assert.ok(data.performance_samples.every(p=>p.render_metric_frames===p.frames&&p.render_metrics&&p.render_metrics.draw_calls>0&&p.render_metrics.culled<=p.render_metrics.objects&&p.render_metrics.cpu_submit_ms>=0));
   assert.ok(Number.isFinite(data.session.summary.distance_units.inside));
   assert.ok(Number.isFinite(data.session.summary.distance_units.free));
@@ -284,7 +285,7 @@ async function downloadSession(page){
   assert.ok(data.events.every((e,i)=>i===0||e.seq>data.events[i-1].seq));
   assert.ok(data.samples.every(s=>s.camera.position.every(Number.isFinite)));
   assert.ok(data.performance_samples.every(p=>['reference','optimized'].includes(p.start_context.earth_shader)&&p.start_context.earth_maps&&p.render_metrics.earth_mesh_draws>=0));
-  assert.ok(data.environment.earth_maps.day);
+  assert.ok(data.environment.earth_maps.day);assert.equal(data.environment.moon_map.status,'ready');
   return data;
 }
 async function checkSession(page){
@@ -508,9 +509,13 @@ try{
   assert.equal(docks.length,2);assert.notEqual(docks[0].data.attempt,docks[1].data.attempt);
   assert.ok(secondDock.events.some(e=>e.type==='shuttle_undocked'));
   await close(page);
-  for(const view of ['top','planet','sun']){
+  for(const view of ['top','planet','sun','moon']){
     await tab(page,'settings');await page.locator('#camera').selectOption(view);await page.waitForTimeout(1000);
     assert.equal(await page.locator('#pilot').getAttribute('aria-pressed'),'false');
+    if(view==='moon'){
+      await page.waitForFunction(()=>{const e=window.__testEye;return e&&Math.abs(Math.hypot(e[0]+14,e[1]+25,e[2]+94)-26)<.1;});
+      const px=await capturePixels(page);assert.equal(px.error,0);assert.ok(px.lit>px.total*.015,'Moon view must render lit pixels');
+    }
     await page.screenshot({path:'artifacts/'+view+'.png'});
   }
   await page.close();
