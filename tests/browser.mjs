@@ -153,7 +153,7 @@ async function setup(viewport,mobile=false,fallback=false){
     if(fallback){const original=proto.getExtension;proto.getExtension=function(name){return name==='ANGLE_instanced_arrays'?null:original.call(this,name);};}
     const get=proto.getUniformLocation,set=proto.uniformMatrix4fv,set3=proto.uniform3fv;
     proto.getUniformLocation=function(program,name){const result=get.call(this,program,name);if(result)names.set(result,name);return result;};
-    proto.uniformMatrix4fv=function(location,transpose,value){if(names.get(location)==='uVP')window.__testVP=Array.from(value);return set.call(this,location,transpose,value);};
+    proto.uniformMatrix4fv=function(location,transpose,value){if(names.get(location)==='uVP')window.__testVP=Array.from(value);if(names.get(location)==='starVP')window.__testStarVP=Array.from(value);return set.call(this,location,transpose,value);};
     proto.uniform3fv=function(location,value){if(names.get(location)==='uEye'){window.__testEye=Array.from(value);window.__testFrame=(window.__testFrame||0)+1;}return set3.call(this,location,value);};
   },fallback);
   await page.goto(url);
@@ -184,7 +184,7 @@ async function checkFree(page,mobile=false){
   await nextFrame(page);
   assert.equal(await page.locator('#freeControls').isVisible(),true);
   assert.equal(await page.locator('#panMode').isVisible(),false);
-  const entered=await cameraEye(page),entryError=distance(origin,entered);
+  const entered=await cameraEye(page),entryError=distance(origin,entered);const starsBefore=await page.evaluate(()=>window.__testStarVP.slice());
   console.log('Free flight entry:',page.viewportSize(),{origin,entered,entryError});
   assert.ok(entryError<.001,'Entering free flight preserves camera position');
   await fullCanvas(page);
@@ -198,11 +198,13 @@ async function checkFree(page,mobile=false){
   }
   await nextFrame(page);
   const moved=await cameraEye(page);assert.ok(distance(origin,moved)>.15,'Held movement changes camera position');
+  assert.deepEqual(await page.evaluate(()=>window.__testStarVP.slice()),starsBefore,'Star directions are invariant under camera translation');
   await nextFrame(page);assert.ok(distance(moved,await cameraEye(page))<.001,'Camera stops when control is released');
   const orientation=await matrix(page),view=page.viewportSize();
   await page.mouse.move(Math.round(view.width*.35),Math.round(view.height*.40));await page.mouse.down();await page.mouse.move(Math.round(view.width*.35)+40,Math.round(view.height*.40)+20,{steps:5});await page.mouse.up();
   await nextFrame(page);
   const rotated=await matrix(page);assert.ok(distance(orientation.slice(0,12),rotated.slice(0,12))>.01,'Look direction changes');
+  assert.ok(distance(starsBefore,await page.evaluate(()=>window.__testStarVP.slice()))>.01,'Star field follows camera orientation');
   assert.ok(distance(moved,await cameraEye(page))<.001,'Looking around does not orbit or translate the camera');
   await page.locator('#freeFaster').click();assert.match(await page.locator('#freeSpeed').textContent(),/12 U\/s/);
   await page.locator('#freeHide').click();assert.equal(await page.locator('#freeControls').isVisible(),false);
@@ -272,7 +274,7 @@ async function downloadSession(page){
   assert.match(download.suggestedFilename(),/^helios-.*\.json$/);
   const data=JSON.parse(await readFile(await download.path(),'utf8'));
   assert.equal(data.schema,'helios.session.v1');
-  assert.equal(data.app.version,'3.5.0');assert.equal(data.app.build,'14');
+  assert.equal(data.app.version,'3.6.0');assert.equal(data.app.build,'15');
   assert.ok(data.performance_samples.every(p=>p.render_metric_frames===p.frames&&p.render_metrics&&p.render_metrics.draw_calls>0&&p.render_metrics.culled<=p.render_metrics.objects&&p.render_metrics.cpu_submit_ms>=0));
   assert.ok(Number.isFinite(data.session.summary.distance_units.inside));
   assert.ok(Number.isFinite(data.session.summary.distance_units.free));
@@ -286,6 +288,7 @@ async function downloadSession(page){
   assert.ok(data.samples.every(s=>s.camera.position.every(Number.isFinite)));
   assert.ok(data.performance_samples.every(p=>['reference','optimized'].includes(p.start_context.earth_shader)&&p.start_context.earth_maps&&p.render_metrics.earth_mesh_draws>=0));
   assert.ok(data.environment.earth_maps.day);assert.equal(data.environment.moon_map.status,'ready');
+  const celestial=data.environment.celestial_model;assert.equal(celestial.starfield,'direction_only');assert.ok(Math.abs(celestial.moon_radius_units/celestial.earth_radius_units-1737.4/6371)<1e-9);assert.ok(Math.abs(celestial.earth_moon_distance_units/celestial.earth_radius_units-384400/6371*.2)<1e-9);
   return data;
 }
 async function checkSession(page){
@@ -509,15 +512,23 @@ try{
   assert.equal(docks.length,2);assert.notEqual(docks[0].data.attempt,docks[1].data.attempt);
   assert.ok(secondDock.events.some(e=>e.type==='shuttle_undocked'));
   await close(page);
-  for(const view of ['top','planet','sun','moon']){
+  for(const view of ['top','planet','sun','earthMoon','moon']){
     await tab(page,'settings');await page.locator('#camera').selectOption(view);await page.waitForTimeout(1000);
     assert.equal(await page.locator('#pilot').getAttribute('aria-pressed'),'false');
     if(view==='moon'){
-      await page.waitForFunction(()=>{const e=window.__testEye;return e&&Math.abs(Math.hypot(e[0]+14,e[1]+25,e[2]+94)-26)<.1;});
+      const v=[.28,.07,-.96],length=Math.hypot(...v),moon=[-30,-29,-39].map((x,i)=>x+v[i]/length*26*384400/6371*.2);
+      await page.waitForFunction(m=>{const e=window.__testEye;return e&&Math.abs(Math.hypot(...e.map((x,i)=>x-m[i]))-26)<.1;},moon);
       const px=await capturePixels(page);assert.equal(px.error,0);assert.ok(px.lit>px.total*.015,'Moon view must render lit pixels');
     }
     await page.screenshot({path:'artifacts/'+view+'.png'});
   }
+  await action(page,'freeCamera');await nextFrame(page);
+  const farOrigin=await cameraEye(page),farStars=await page.evaluate(()=>window.__testStarVP.slice());
+  assert.ok(Math.hypot(...farOrigin)>180,'Lunar free flight starts beyond the former world limit');
+  await page.locator('#gl').focus();await page.keyboard.down('d');await page.waitForTimeout(700);await page.keyboard.up('d');await nextFrame(page);
+  const farMoved=await cameraEye(page);assert.ok(Math.hypot(...farMoved)>180&&distance(farOrigin,farMoved)>.15,'Free flight remains continuous beyond old range');
+  assert.deepEqual(await page.evaluate(()=>window.__testStarVP.slice()),farStars,'Distant free flight preserves star direction matrix');
+  assert.equal((await capturePixels(page)).error,0);await page.screenshot({path:'artifacts/lunar-free-flight.png'});
   await page.close();
   for(const [name,viewport] of [['portrait',{width:390,height:844}],['landscape',{width:760,height:360}]]){
     const mobile=await setup(viewport,true);
