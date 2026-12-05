@@ -66,6 +66,14 @@ const lookAdvance=productionFunction('lookAdvance','rollAdvance');
 for(const hz of [30,60,144]){const held=new Map([['ArrowLeft',0]]);let total=0;for(let i=0;i<hz;i++)total+=lookAdvance(held,1/hz)[0];assert.ok(Math.abs(total-1.23)<1e-9,'Frame-rate-independent keyboard look');}
 assert.deepEqual(lookAdvance(new Map([['ArrowLeft',0],['ArrowRight',0]]),.5),[0,0]);
 for(const hz of [30,60,144]){for(const [key,sign] of [['ArrowUp',-1],['ArrowDown',1]]){const held=new Map([[key,0]]);let angle=0;for(let i=0;i<hz;i++)angle+=lookAdvance(held,1/hz)[1];assert.ok(Math.abs(angle-sign*1.23)<1e-9,'Vertical camera direction and cadence');}}
+const solarProxy=productionFunction('solarProxy','sunGuidePosition',['sub','mul'],[(a,b)=>a.map((v,i)=>v-b[i]),(a,k)=>a.map(v=>v*k)]);
+const au=149597870.7,sr=695700;
+for(const observer of [[0,0,0],[0,384400,0],[384400,0,0],[-384400,0,0]]){
+ const p=solarProxy(observer,[au,0,0],sr);assert.ok(Math.abs(Math.hypot(...p.position)-5)<1e-12);
+ assert.ok(Math.abs(p.radius/Math.hypot(...p.position)-sr/p.distance)<1e-12);
+ assert.ok(p.angularRadius*360/Math.PI>.52&&p.angularRadius*360/Math.PI<.54);
+}
+console.log('PASS: physical solar angular diameter and camera-relative scale');
 const sunGuidePosition=productionFunction('sunGuidePosition','updateSunGuide');
 assert.equal(sunGuidePosition([0,0,0,1],800,600),null);
 const rightSun=sunGuidePosition([2,0,0,1],800,600);assert.ok(rightSun.x>400&&Math.abs(rightSun.angle-Math.PI/2)<1e-9&&!rightSun.behind);
@@ -171,9 +179,11 @@ async function setup(viewport,mobile=false,fallback=false){
   await page.addInitScript(fallback=>{
     const proto=WebGLRenderingContext.prototype, names=new WeakMap();
     if(fallback){const original=proto.getExtension;proto.getExtension=function(name){return name==='ANGLE_instanced_arrays'?null:original.call(this,name);};}
-    const get=proto.getUniformLocation,set=proto.uniformMatrix4fv,set3=proto.uniform3fv;
+    const get=proto.getUniformLocation,set=proto.uniformMatrix4fv,set3=proto.uniform3fv,set1=proto.uniform1f,draw=proto.drawElements;let model=null,kind=null;
     proto.getUniformLocation=function(program,name){const result=get.call(this,program,name);if(result)names.set(result,name);return result;};
-    proto.uniformMatrix4fv=function(location,transpose,value){if(names.get(location)==='uVP')window.__testVP=Array.from(value);if(names.get(location)==='starVP')window.__testStarVP=Array.from(value);return set.call(this,location,transpose,value);};
+    proto.uniformMatrix4fv=function(location,transpose,value){if(names.get(location)==='uModel')model=Array.from(value);if(names.get(location)==='uVP')window.__testVP=Array.from(value);if(names.get(location)==='starVP')window.__testStarVP=Array.from(value);return set.call(this,location,transpose,value);};
+    proto.uniform1f=function(location,value){if(names.get(location)==='uKind')kind=value;return set1.call(this,location,value);};
+    proto.drawElements=function(...args){if(kind===3&&model)window.__testSolarModel=model.slice();return draw.apply(this,args);};
     proto.uniform3fv=function(location,value){if(names.get(location)==='uEye'){window.__testEye=Array.from(value);window.__testFrame=(window.__testFrame||0)+1;}return set3.call(this,location,value);};
   },fallback);
   await page.goto(url);
@@ -336,7 +346,7 @@ async function downloadSession(page){
   assert.match(download.suggestedFilename(),/^helios-.*\.json$/);
   const data=JSON.parse(await readFile(await download.path(),'utf8'));
   assert.equal(data.schema,'helios.session.v1');
-  assert.equal(data.app.version,'3.8.1');assert.equal(data.app.build,'18');
+  assert.equal(data.app.version,'4.0.0-alpha.1');assert.equal(data.app.build,'19');
   assert.ok(data.performance_samples.every(p=>p.render_metric_frames===p.frames&&p.render_metrics&&p.render_metrics.draw_calls>0&&p.render_metrics.culled<=p.render_metrics.objects&&p.render_metrics.cpu_submit_ms>=0));
   assert.ok(Number.isFinite(data.session.summary.distance_units.inside));
   assert.ok(Number.isFinite(data.session.summary.distance_units.free));
@@ -350,7 +360,7 @@ async function downloadSession(page){
   assert.ok(data.samples.every(s=>s.camera.position.every(Number.isFinite)));
   assert.ok(data.performance_samples.every(p=>['reference','optimized'].includes(p.start_context.earth_shader)&&p.start_context.earth_maps&&p.render_metrics.earth_mesh_draws>=0));
   assert.ok(data.environment.earth_maps.day);assert.equal(data.environment.moon_map.status,'ready');
-  const celestial=data.environment.celestial_model;assert.equal(celestial.starfield,'direction_only');assert.ok(Math.abs(celestial.moon_radius_units/celestial.earth_radius_units-1737.4/6371)<1e-9);assert.ok(Math.abs(celestial.earth_moon_distance_units/celestial.earth_radius_units-384400/6371*.2)<1e-9);
+  const celestial=data.environment.celestial_model;assert.equal(celestial.starfield,'direction_only');assert.ok(Math.abs(celestial.moon_radius_units/celestial.earth_radius_units-1737.4/6371)<1e-9);assert.ok(Math.abs(celestial.earth_moon_distance_units/celestial.earth_radius_units-384400/6371)<1e-9);assert.equal(celestial.earth_moon_distance_scale,1);assert.ok(Math.abs(celestial.sun_radius_units/celestial.earth_radius_units-695700/6371)<1e-9);assert.ok(Math.abs(celestial.earth_sun_distance_units/celestial.earth_radius_units-149597870.7/6371)<1e-8);assert.equal(celestial.sun_render_pass,"camera_relative_angular");
   return data;
 }
 async function checkSession(page){
@@ -577,9 +587,9 @@ try{
   for(const view of ['top','planet','sun','earthMoon','moon']){
     await tab(page,'settings');await page.locator('#camera').selectOption(view);await page.waitForTimeout(1000);
     assert.equal(await page.locator('#pilot').getAttribute('aria-pressed'),'false');
-    if(view==='sun')await page.waitForFunction(()=>document.querySelector('#sunGuide').classList.contains('hidden'));
+    if(view==='sun'){await page.waitForFunction(()=>document.querySelector('#sunGuide').classList.contains('hidden')&&window.__testSolarModel);const m=await page.evaluate(()=>window.__testSolarModel.slice());const ratio=Math.hypot(m[0],m[1],m[2])/Math.hypot(m[12],m[13],m[14]);assert.ok(2*Math.asin(ratio)*180/Math.PI>.52&&2*Math.asin(ratio)*180/Math.PI<.54,'Rendered Sun has physical angular diameter');}
     if(view==='moon'){
-      const v=[.28,.07,-.96],length=Math.hypot(...v),moon=[-30,-29,-39].map((x,i)=>x+v[i]/length*26*384400/6371*.2);
+      const v=[.28,.07,-.96],length=Math.hypot(...v),moon=[-30,-29,-39].map((x,i)=>x+v[i]/length*26*384400/6371);
       await page.waitForFunction(m=>{const e=window.__testEye;return e&&Math.abs(Math.hypot(...e.map((x,i)=>x-m[i]))-26)<.1;},moon);
       await page.locator('#sunGuide').waitFor({state:'visible'});
       const px=await capturePixels(page);assert.equal(px.error,0);assert.ok(px.lit>px.total*.015,'Moon view must render lit pixels');
