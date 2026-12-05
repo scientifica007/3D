@@ -241,6 +241,19 @@ async function cameraSnapshot(page){
   await nextFrame(page);
   return page.evaluate(()=>({eye:window.__testEye.slice(),matrix:window.__testVP.slice()}));
 }
+async function waitForFlightDisplacement(page,start,description){
+  try{await page.waitForFunction(p=>{const f=document.querySelector('#gl').heliosFrame;return f?.flight.active&&f.flight.inputCount>0&&Math.hypot(...f.worldEye.map((v,i)=>v-p[i]))>.15;},start,{timeout:15000});}
+  catch(e){console.error('FLIGHT MOVEMENT DIAGNOSTIC',description,{start,current:await page.locator('#gl').evaluate(c=>c.heliosFrame),focus:await page.evaluate(()=>document.activeElement?.id)});throw e;}
+}
+async function waitForFlightRelease(page){
+  await page.waitForFunction(()=>document.querySelector('#gl').heliosFrame?.flight.inputCount===0,null,{timeout:15000});
+  await nextFrame(page);
+}
+async function holdFlightKey(page,key,start,description){
+  await page.keyboard.down(key);
+  try{await waitForFlightDisplacement(page,start,description);}finally{await page.keyboard.up(key);}
+  await waitForFlightRelease(page);
+}
 async function checkFree(page,mobile=false){
   // Read the actual camera immediately before the transition, after opening the menu.
   await tab(page,'scene');
@@ -257,10 +270,10 @@ async function checkFree(page,mobile=false){
   if(mobile){
     const touch=await page.context().newCDPSession(page),b=await page.locator('[data-fly="forward"]').boundingBox(),x=Math.round(b.x+b.width/2),y=Math.round(b.y+b.height/2);
     await touch.send('Input.dispatchTouchEvent',{type:'touchStart',touchPoints:[{x,y,id:1}]});
-    await page.waitForTimeout(700);
-    await touch.send('Input.dispatchTouchEvent',{type:'touchEnd',touchPoints:[]});
+    try{await waitForFlightDisplacement(page,origin,'touch forward');}finally{await touch.send('Input.dispatchTouchEvent',{type:'touchEnd',touchPoints:[]});}
+    await waitForFlightRelease(page);
   }else{
-    await page.locator('#gl').focus();await page.keyboard.down('w');await page.waitForTimeout(700);await page.keyboard.up('w');
+    await page.locator('#gl').focus();await holdFlightKey(page,'w',origin,'keyboard forward');
   }
   await nextFrame(page);
   const moved=await cameraEye(page);assert.ok(distance(origin,moved)>.15,'Held movement changes camera position');
@@ -278,7 +291,7 @@ async function checkFree(page,mobile=false){
   await page.screenshot({path:'artifacts/free-flight-'+view.width+'.png'});
   if(!mobile){
     const beforeLook=await matrix(page),beforeTurn=await cameraEye(page);
-    await page.keyboard.down('ArrowLeft');await page.waitForTimeout(700);await page.keyboard.up('ArrowLeft');await nextFrame(page);
+    await page.keyboard.down('ArrowLeft');try{await page.waitForFunction(p=>window.__testVP&&Math.hypot(...window.__testVP.slice(0,12).map((v,i)=>v-p[i]))>.2,beforeLook.slice(0,12),{timeout:15000});}finally{await page.keyboard.up('ArrowLeft');}await nextFrame(page);
     assert.ok(distance(beforeLook.slice(0,12),(await matrix(page)).slice(0,12))>.2,'Held arrow rotates continuously without canvas focus');
     assert.ok(distance(beforeTurn,await cameraEye(page))<.001);
     await page.keyboard.press('Equal');assert.match(await page.locator('#freeSpeed').textContent(),/24 m\/s/);
@@ -289,18 +302,17 @@ async function checkFree(page,mobile=false){
     // AZERTY and Arabic: the physical code, not the typed character, determines movement.
     const physicalStart=await cameraEye(page);
     await page.evaluate(()=>document.dispatchEvent(new KeyboardEvent('keydown',{code:'KeyW',key:'z',bubbles:true,cancelable:true})));
-    await page.waitForTimeout(600);
-    await page.evaluate(()=>document.dispatchEvent(new KeyboardEvent('keyup',{code:'KeyW',key:'ض',bubbles:true})));
+    try{await waitForFlightDisplacement(page,physicalStart,'physical code under AZERTY');}finally{await page.evaluate(()=>document.dispatchEvent(new KeyboardEvent('keyup',{code:'KeyW',key:'ض',bubbles:true})));}await waitForFlightRelease(page);
     await nextFrame(page);const physicalEnd=await cameraEye(page);assert.ok(distance(physicalStart,physicalEnd)>.15);
     await nextFrame(page);assert.ok(distance(physicalEnd,await cameraEye(page))<.001,'Release uses physical code even when character changes');
-    await page.keyboard.press('x');await page.keyboard.down('d');await page.waitForTimeout(600);await page.keyboard.up('d');await nextFrame(page);
+    await page.keyboard.press('x');await holdFlightKey(page,'d',physicalEnd,'clean-view strafe');await nextFrame(page);
     assert.ok(distance(physicalEnd,await cameraEye(page))>.15,'Keyboard flight works in clean view');
     await page.keyboard.press('x');
     await page.keyboard.down('w');await page.keyboard.press('m');await page.keyboard.up('w');
     await nextFrame(page);const paused=await cameraEye(page);await nextFrame(page);assert.ok(distance(paused,await cameraEye(page))<.001,'Opening menu clears held keys');
     await page.keyboard.press('Escape');
     const rollBefore=await matrix(page),rollEye=await cameraEye(page);
-    await page.keyboard.down('j');await page.waitForTimeout(650);await page.keyboard.up('j');await nextFrame(page);
+    await page.keyboard.down('j');try{await page.waitForFunction(p=>window.__testVP&&Math.hypot(...window.__testVP.slice(0,12).map((v,i)=>v-p[i]))>.15,rollBefore.slice(0,12),{timeout:15000});}finally{await page.keyboard.up('j');}await nextFrame(page);
     assert.ok(distance(rollBefore.slice(0,12),(await matrix(page)).slice(0,12))>.15,'Roll changes orientation');
     assert.ok(distance(rollEye,await cameraEye(page))<.001);await page.keyboard.press('u');await nextFrame(page);
     assert.ok(distance(rollBefore,await matrix(page))<.001,'Level restores zero roll');
@@ -328,7 +340,7 @@ async function checkFree(page,mobile=false){
     assert.ok(distance(braked.worldEye,(await flightFrame()).worldEye)<.001,'Brake cancels drift');
     await page.keyboard.press('g');assert.equal(await page.locator('#flightMode').inputValue(),'direct');
     await tab(page,'settings');await page.locator('#keyBindings').evaluate(e=>e.parentElement.open=true);await page.locator('#keyBindings select[data-action="KeyW"]').selectOption('KeyI');await close(page);
-    const remapStart=await cameraEye(page);await page.keyboard.down('i');await page.waitForTimeout(500);await page.keyboard.up('i');await nextFrame(page);assert.ok(distance(remapStart,await cameraEye(page))>.15,'Remapped key moves the camera');
+    const remapStart=await cameraEye(page);await holdFlightKey(page,'i',remapStart,'remapped forward');await nextFrame(page);assert.ok(distance(remapStart,await cameraEye(page))>.15,'Remapped key moves the camera');
     await tab(page,'settings');await page.locator('#resetBindings').click();await close(page);
     await page.keyboard.press('v');await nextFrame(page);
   }else await action(page,'freeCamera');await nextFrame(page);
@@ -399,7 +411,7 @@ async function downloadSession(page){
   assert.match(download.suggestedFilename(),/^helios-.*\.json$/);
   const data=JSON.parse(await readFile(await download.path(),'utf8'));
   assert.equal(data.schema,'helios.session.v1');
-  assert.equal(data.app.version,'4.0.0-alpha.3');assert.equal(data.app.build,'22');
+  assert.equal(data.app.version,'4.0.0-alpha.3');assert.equal(data.app.build,'23');
   assert.ok(data.performance_samples.every(p=>p.render_metric_frames===p.frames&&p.render_metrics&&p.render_metrics.draw_calls>0&&p.render_metrics.culled<=p.render_metrics.objects&&p.render_metrics.cpu_submit_ms>=0));
   assert.ok(Number.isFinite(data.session.summary.distance_units.inside));
   assert.ok(Number.isFinite(data.session.summary.distance_units.free));
@@ -652,7 +664,7 @@ try{
   await action(page,'freeCamera');await nextFrame(page);
   const farOrigin=await cameraEye(page),farStars=await page.evaluate(()=>window.__testStarVP.slice());const diagnostic=await page.locator("#gl").evaluate(c=>c.heliosFrame);assert.ok(diagnostic.localEye.every(v=>Math.abs(v)<=512));assert.equal(diagnostic.stationVisible,false);
   assert.ok(Math.hypot(...farOrigin)>180,'Lunar free flight starts beyond the former world limit');
-  await page.locator('#gl').focus();await page.keyboard.down('d');await page.waitForTimeout(700);await page.keyboard.up('d');await nextFrame(page);
+  await page.locator('#gl').focus();await holdFlightKey(page,'d',farOrigin,'lunar strafe');await nextFrame(page);
   const farMoved=await cameraEye(page);assert.ok(Math.hypot(...farMoved)>180&&distance(farOrigin,farMoved)>.15,'Free flight remains continuous beyond old range');
   assert.deepEqual(await page.evaluate(()=>window.__testStarVP.slice()),farStars,'Distant free flight preserves star direction matrix');
   await tab(page,'settings');await page.locator('#navTarget').selectOption('station');await page.locator('#navAssist').selectOption('on');await close(page);
