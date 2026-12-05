@@ -59,6 +59,13 @@ assert.notEqual(optimizedShader,referenceShader);
 assert.ok(optimizedShader.includes('if(uHasDay>.5)')&&optimizedShader.includes('if(uHasCloud>.5)')&&optimizedShader.includes('if(uHasNight>.5)'));
 assert.ok(!optimizedShader.includes('mix(synthetic,')&&!optimizedShader.includes('mix(fallbackCloud,'));
 assert.throws(()=>shaderVariant('invalid'));
+const flightSpeed=productionFunction('flightSpeed','effectiveFlightSpeed');
+assert.equal(flightSpeed(6,true,false,false),24);assert.equal(flightSpeed(6,true,true,false),1.5);
+assert.equal(flightSpeed(200,true,false,false),384);assert.equal(flightSpeed(.9,false,true,true),.225);
+const lookAdvance=productionFunction('lookAdvance','freeStep');
+for(const hz of [30,60,144]){const held=new Map([['ArrowLeft',0]]);let total=0;for(let i=0;i<hz;i++)total+=lookAdvance(held,1/hz)[0];assert.ok(Math.abs(total-1.23)<1e-9,'Frame-rate-independent keyboard look');}
+assert.deepEqual(lookAdvance(new Map([['ArrowLeft',0],['ArrowRight',0]]),.5),[0,0]);
+console.log('PASS: continuous keyboard look and speed modifiers');
 const powerPolicy=productionFunction('powerPolicy','equipmentAvailable');
 const equipmentAvailable=productionFunction('equipmentAvailable','stats');
 assert.equal(powerPolicy('normal',0,-1),'emergency');
@@ -210,7 +217,31 @@ async function checkFree(page,mobile=false){
   await page.locator('#freeHide').click();assert.equal(await page.locator('#freeControls').isVisible(),false);
   await page.locator('#freeQuick').click();assert.equal(await page.locator('#freeControls').isVisible(),true);
   await page.screenshot({path:'artifacts/free-flight-'+view.width+'.png'});
-  await action(page,'freeCamera');await nextFrame(page);
+  if(!mobile){
+    const beforeLook=await matrix(page),beforeTurn=await cameraEye(page);
+    await page.keyboard.down('ArrowLeft');await page.waitForTimeout(700);await page.keyboard.up('ArrowLeft');await nextFrame(page);
+    assert.ok(distance(beforeLook.slice(0,12),(await matrix(page)).slice(0,12))>.2,'Held arrow rotates continuously without canvas focus');
+    assert.ok(distance(beforeTurn,await cameraEye(page))<.001);
+    await page.keyboard.press('Equal');assert.match(await page.locator('#freeSpeed').textContent(),/24 U\/s/);
+    await page.keyboard.press('Minus');assert.match(await page.locator('#freeSpeed').textContent(),/12 U\/s/);
+    await page.keyboard.down('ShiftLeft');assert.match(await page.locator('#freeSpeed').textContent(),/48 U\/s/);
+    await page.keyboard.down('c');assert.match(await page.locator('#freeSpeed').textContent(),/3 U\/s/);
+    await page.keyboard.up('c');await page.keyboard.up('ShiftLeft');assert.match(await page.locator('#freeSpeed').textContent(),/12 U\/s/);
+    // AZERTY and Arabic: the physical code, not the typed character, determines movement.
+    const physicalStart=await cameraEye(page);
+    await page.evaluate(()=>document.dispatchEvent(new KeyboardEvent('keydown',{code:'KeyW',key:'z',bubbles:true,cancelable:true})));
+    await page.waitForTimeout(600);
+    await page.evaluate(()=>document.dispatchEvent(new KeyboardEvent('keyup',{code:'KeyW',key:'ض',bubbles:true})));
+    await nextFrame(page);const physicalEnd=await cameraEye(page);assert.ok(distance(physicalStart,physicalEnd)>.15);
+    await nextFrame(page);assert.ok(distance(physicalEnd,await cameraEye(page))<.001,'Release uses physical code even when character changes');
+    await page.keyboard.press('x');await page.keyboard.down('d');await page.waitForTimeout(600);await page.keyboard.up('d');await nextFrame(page);
+    assert.ok(distance(physicalEnd,await cameraEye(page))>.15,'Keyboard flight works in clean view');
+    await page.keyboard.press('x');
+    await page.keyboard.down('w');await page.keyboard.press('m');await page.keyboard.up('w');
+    await nextFrame(page);const paused=await cameraEye(page);await nextFrame(page);assert.ok(distance(paused,await cameraEye(page))<.001,'Opening menu clears held keys');
+    await page.keyboard.press('Escape');
+    await page.keyboard.press('v');await nextFrame(page);
+  }else await action(page,'freeCamera');await nextFrame(page);
   assert.equal(await page.locator('#freeControls').isVisible(),false);
   assert.ok(distance(origin,await cameraEye(page))<.001,'Exiting free flight restores orbital position');
   assert.ok(distance(orbit,await matrix(page))<.001,'Exiting free flight restores orbital projection');
@@ -274,7 +305,7 @@ async function downloadSession(page){
   assert.match(download.suggestedFilename(),/^helios-.*\.json$/);
   const data=JSON.parse(await readFile(await download.path(),'utf8'));
   assert.equal(data.schema,'helios.session.v1');
-  assert.equal(data.app.version,'3.6.0');assert.equal(data.app.build,'15');
+  assert.equal(data.app.version,'3.7.0');assert.equal(data.app.build,'16');
   assert.ok(data.performance_samples.every(p=>p.render_metric_frames===p.frames&&p.render_metrics&&p.render_metrics.draw_calls>0&&p.render_metrics.culled<=p.render_metrics.objects&&p.render_metrics.cpu_submit_ms>=0));
   assert.ok(Number.isFinite(data.session.summary.distance_units.inside));
   assert.ok(Number.isFinite(data.session.summary.distance_units.free));
