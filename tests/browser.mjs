@@ -103,6 +103,25 @@ for(const hz of [30,60,144]){let v=[0,0,0],x=0;for(let i=0;i<hz/2;i++){const ste
 const axes=productionFunction('cameraAxes','view',['norm','cross','add','mul'],[a=>a.map(x=>x/Math.hypot(...a)),(a,b)=>[a[1]*b[2]-a[2]*b[1],a[2]*b[0]-a[0]*b[2],a[0]*b[1]-a[1]*b[0]],(a,b)=>a.map((v,i)=>v+b[i]),(a,k)=>a.map(v=>v*k)]);
 const rolled=axes([0,0,1],Math.PI/2);assert.ok(Math.abs(rolled.right[1]-1)<1e-9&&Math.abs(rolled.up[0]+1)<1e-9);
 console.log('PASS: inertial acceleration and coast at three cadences; camera roll basis');
+// Exercise the real integrated freeStep function, not only its isolated integrator.
+const vecAdd=(a,b)=>a.map((x,i)=>x+b[i]),vecSub=(a,b)=>a.map((x,i)=>x-b[i]),vecMul=(a,k)=>a.map(x=>x*k);
+const capVelocity=productionFunction('capVelocity','alignNavigation',['mul'],[vecMul]);
+for(const dt of [1/144,1/60,1/30,.12]){
+ for(const assisted of [false,true]){
+  const sim={free:true,inside:false,hatchTransit:null,freeRoll:0,freePos:[0,0,0],freeVelocity:[0,0,0],navVelocity:[0,0,0],flightMode:'inertial',navAssist:assisted};
+  const keys=new Map([['key:KeyW','forward']]);
+  const args=['state','$','lookAdvance','lookKeys','turnLook','rollAdvance','rollKeys','TAU','flyKeys','clean','assistedSpeed','effectiveFlightSpeed','freeMotion','mul','sub','moveFree','selectedNavigation','capVelocity','inertialAdvance','syncFlySpeed'];
+  const values=[sim,()=>({classList:{contains:()=>true}}),()=>[0,0],new Map(),()=>{},()=>0,new Map(),Math.PI*2,keys,false,v=>assisted?navLimit(10,v):v,()=>12,(dirs,t,s)=>dirs.length?[s*t,0,0]:[0,0,0],vecMul,vecSub,d=>{sim.freePos=vecAdd(sim.freePos,d);},()=>assisted?{reachable:true}:null,capVelocity,inertialAdvance,()=>{}];
+  const step=productionFunction('freeStep','clearFreeInput',args,values);
+  for(let i=0;i<Math.ceil(.6/dt);i++)step(dt);
+  const v=sim.freeVelocity[0],p=sim.freePos[0];assert.ok(v>0&&v<=(assisted?2:12)+1e-8);
+  keys.clear();for(let i=0;i<5;i++)step(dt);
+  assert.ok(Math.abs(sim.freeVelocity[0]-v)<1e-8,'Integrated coasting preserves velocity');
+  assert.ok(Math.abs(sim.freePos[0]-p-v*5*dt)<1e-8,'Integrated coasting preserves displacement');
+  assert.ok(Math.abs(sim.navVelocity[0]-v)<1e-8,'Navigation reports actual coasting speed');
+ }
+}
+console.log('PASS: integrated freeStep coasting and navigation speed at four cadences, assist on/off');
 const powerPolicy=productionFunction('powerPolicy','equipmentAvailable');
 const equipmentAvailable=productionFunction('equipmentAvailable','stats');
 assert.equal(powerPolicy('normal',0,-1),'emergency');
@@ -200,7 +219,7 @@ async function setup(viewport,mobile=false,fallback=false){
     proto.uniformMatrix4fv=function(location,transpose,value){if(names.get(location)==='uModel')model=Array.from(value);if(names.get(location)==='uVP')window.__testVP=Array.from(value);if(names.get(location)==='starVP')window.__testStarVP=Array.from(value);return set.call(this,location,transpose,value);};
     proto.uniform1f=function(location,value){if(names.get(location)==='uKind')kind=value;return set1.call(this,location,value);};
     proto.drawElements=function(...args){if(kind===3&&model)window.__testSolarModel=model.slice();return draw.apply(this,args);};
-    proto.uniform3fv=function(location,value){if(names.get(location)==='uEye'){window.__testEye=(document.querySelector("#gl").heliosFrame?.worldEye||Array.from(value)).slice();window.__testFrame=(window.__testFrame||0)+1;}return set3.call(this,location,value);};
+    proto.uniform3fv=function(location,value){if(names.get(location)==='uEye'){const snapshot=document.querySelector("#gl").heliosFrame;window.__testEye=(snapshot?.worldEye||Array.from(value)).slice();window.__testFrame=snapshot?.sequence??((window.__testFrame||0)+1);}return set3.call(this,location,value);};
   },fallback);
   await page.goto(url);
   await page.waitForFunction(()=>document.querySelector('#renderStatus').textContent.includes('جاهز'),{},{timeout:30000});
@@ -286,9 +305,27 @@ async function checkFree(page,mobile=false){
     assert.ok(distance(rollEye,await cameraEye(page))<.001);await page.keyboard.press('u');await nextFrame(page);
     assert.ok(distance(rollBefore,await matrix(page))<.001,'Level restores zero roll');
     await page.keyboard.press('g');assert.equal(await page.locator('#flightMode').inputValue(),'inertial');
-    await page.keyboard.down('w');await page.waitForTimeout(650);await page.keyboard.up('w');await nextFrame(page);const coastStart=await cameraEye(page);
-    await page.waitForTimeout(500);await nextFrame(page);assert.ok(distance(coastStart,await cameraEye(page))>.15,'Inertial flight continues after release');
-    await page.keyboard.press('b');await nextFrame(page);const braked=await cameraEye(page);await nextFrame(page);assert.ok(distance(braked,await cameraEye(page))<.001,'Brake cancels drift');
+    // Require actual simulated thrust before testing release, independent of wall-clock frame cadence.
+    const flightFrame=()=>page.locator('#gl').evaluate(c=>c.heliosFrame);
+    await page.locator('#gl').focus();
+    await page.keyboard.down('w');
+    try{
+      await page.waitForFunction(()=>{const f=document.querySelector('#gl').heliosFrame;return f?.flight.mode==='inertial'&&f.flight.inputCount>0&&Math.hypot(...f.flight.velocity)>=2;},null,{timeout:15000});
+    }catch(e){console.error('INERTIAL THRUST DIAGNOSTIC',await flightFrame());throw e;}
+    finally{await page.keyboard.up('w');}
+    await page.waitForFunction(()=>document.querySelector('#gl').heliosFrame?.flight.inputCount===0,null,{timeout:15000});
+    await nextFrame(page);const coastStart=await flightFrame();
+    try{
+      assert.ok(Math.hypot(...coastStart.flight.velocity)>=2-1e-6,'Velocity exists after releasing thrust');
+      await page.waitForFunction(start=>{const f=document.querySelector('#gl').heliosFrame;return f.sequence>start.sequence&&f.flight.inputCount===0&&Math.hypot(...f.worldEye.map((v,i)=>v-start.worldEye[i]))>.15;},coastStart,{timeout:15000});
+      const coastEnd=await flightFrame();
+      assert.ok(distance(coastStart.flight.velocity,coastEnd.flight.velocity)<1e-6,'Coasting preserves velocity vector');
+      console.log('INERTIAL COAST PASS',{start:coastStart,end:coastEnd});
+    }catch(e){console.error('INERTIAL COAST DIAGNOSTIC',{start:coastStart,end:await flightFrame()});throw e;}
+    await page.keyboard.press('b');await nextFrame(page);const braked=await flightFrame();
+    assert.ok(Math.hypot(...braked.flight.velocity)<1e-9,'Brake clears velocity');
+    await page.waitForFunction(n=>document.querySelector('#gl').heliosFrame.sequence>=n+3,braked.sequence,{timeout:15000});
+    assert.ok(distance(braked.worldEye,(await flightFrame()).worldEye)<.001,'Brake cancels drift');
     await page.keyboard.press('g');assert.equal(await page.locator('#flightMode').inputValue(),'direct');
     await tab(page,'settings');await page.locator('#keyBindings').evaluate(e=>e.parentElement.open=true);await page.locator('#keyBindings select[data-action="KeyW"]').selectOption('KeyI');await close(page);
     const remapStart=await cameraEye(page);await page.keyboard.down('i');await page.waitForTimeout(500);await page.keyboard.up('i');await nextFrame(page);assert.ok(distance(remapStart,await cameraEye(page))>.15,'Remapped key moves the camera');
@@ -362,7 +399,7 @@ async function downloadSession(page){
   assert.match(download.suggestedFilename(),/^helios-.*\.json$/);
   const data=JSON.parse(await readFile(await download.path(),'utf8'));
   assert.equal(data.schema,'helios.session.v1');
-  assert.equal(data.app.version,'4.0.0-alpha.3');assert.equal(data.app.build,'21');
+  assert.equal(data.app.version,'4.0.0-alpha.3');assert.equal(data.app.build,'22');
   assert.ok(data.performance_samples.every(p=>p.render_metric_frames===p.frames&&p.render_metrics&&p.render_metrics.draw_calls>0&&p.render_metrics.culled<=p.render_metrics.objects&&p.render_metrics.cpu_submit_ms>=0));
   assert.ok(Number.isFinite(data.session.summary.distance_units.inside));
   assert.ok(Number.isFinite(data.session.summary.distance_units.free));
@@ -623,8 +660,8 @@ try{
   await page.locator('#navAlign').click();await nextFrame(page);
   assert.equal(await page.locator('#navMarker').getAttribute('data-onscreen'),'true');const marker=await page.locator('#navMarker').boundingBox();const viewport=page.viewportSize();assert.ok(Math.abs(marker.x+marker.width/2-viewport.width/2)<40&&Math.abs(marker.y+marker.height/2-viewport.height/2)<40,'Remote station is marked near reticle after alignment');
   assert.match(await page.locator('#navETA').textContent(),/لا اقتراب فعلي/);
-  await page.keyboard.down('w');await page.waitForTimeout(700);await page.keyboard.up('w');await nextFrame(page);
-  assert.ok(Math.hypot(...await cameraEye(page))<Math.hypot(...farMoved),'Aligned forward motion approaches station');
+  await page.keyboard.down('w');try{await page.waitForFunction(start=>{const f=document.querySelector('#gl').heliosFrame;return f?.flight.inputCount>0&&Math.hypot(...f.worldEye)<start-.15;},Math.hypot(...farMoved),{timeout:15000});}finally{await page.keyboard.up('w');}await nextFrame(page);
+  assert.ok(Math.hypot(...await cameraEye(page))<Math.hypot(...farMoved)-.15,'Aligned forward motion approaches station');
   await page.screenshot({path:'artifacts/navigation-station.png'});
   await tab(page,'settings');await page.locator('#navTarget').selectOption('sun');await close(page);await page.locator('#navAlign').click();await nextFrame(page);assert.match(await page.locator('#navETA').textContent(),/غير متاح/);assert.equal(await page.locator('#navMarker').getAttribute('data-onscreen'),'true');
   await tab(page,'settings');await page.locator('#navTarget').selectOption('none');await page.locator('#navAssist').selectOption('off');await close(page);await nextFrame(page);assert.equal(await page.locator('#navPanel').isVisible(),false);
