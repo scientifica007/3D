@@ -74,6 +74,15 @@ for(const observer of [[0,0,0],[0,384400,0],[384400,0,0],[-384400,0,0]]){
  assert.ok(p.angularRadius*360/Math.PI>.52&&p.angularRadius*360/Math.PI<.54);
 }
 console.log('PASS: physical solar angular diameter and camera-relative scale');
+const rebase=productionFunction('localRenderOrigin','planetaryFrame');
+for(const p of [[0,0,0],[1.2e9,-3.4e8,5.6e8],[-500,1100,600]]){const o=rebase(p);assert.ok(p.every((v,i)=>Math.abs(v-o[i])<=512));assert.ok(p.every((v,i)=>o[i]+(v-o[i])===v));}
+const planetaryFrame=productionFunction('planetaryFrame','drawAstronomicalSun',['sub','mul'],[(a,b)=>a.map((v,i)=>v-b[i]),(a,k)=>a.map(v=>v*k)]);
+const pf=planetaryFrame([0,0,0],[{position:[6771000,0,0],radius:6371000},{position:[384400000,0,0],radius:1737400}]);
+for(const b of pf.bodies){assert.ok(Math.abs(b.radius/Math.hypot(...b.position)-b.body.radius/Math.hypot(...b.body.position))<1e-12);assert.ok(Math.hypot(...b.position)+b.radius<pf.far);}
+const stopAtSpheres=productionFunction('stopAtSpheres','moveFree',['dot','sub','add','mul'],[(a,b)=>a.reduce((s,x,i)=>s+x*b[i],0),(a,b)=>a.map((x,i)=>x-b[i]),(a,b)=>a.map((x,i)=>x+b[i]),(a,k)=>a.map(x=>x*k)]);
+assert.ok(Math.abs(stopAtSpheres([-20,0,0],[100,0,0],[{position:[0,0,0],radius:10}])[0]+10.01)<1e-8);
+assert.deepEqual(stopAtSpheres([-20,20,0],[100,0,0],[{position:[0,0,0],radius:10}]),[80,20,0]);
+console.log('PASS: metre-scale reference, origin rebasing, shared planetary projection and swept collision');
 const sunGuidePosition=productionFunction('sunGuidePosition','updateSunGuide');
 assert.equal(sunGuidePosition([0,0,0,1],800,600),null);
 const rightSun=sunGuidePosition([2,0,0,1],800,600);assert.ok(rightSun.x>400&&Math.abs(rightSun.angle-Math.PI/2)<1e-9&&!rightSun.behind);
@@ -184,7 +193,7 @@ async function setup(viewport,mobile=false,fallback=false){
     proto.uniformMatrix4fv=function(location,transpose,value){if(names.get(location)==='uModel')model=Array.from(value);if(names.get(location)==='uVP')window.__testVP=Array.from(value);if(names.get(location)==='starVP')window.__testStarVP=Array.from(value);return set.call(this,location,transpose,value);};
     proto.uniform1f=function(location,value){if(names.get(location)==='uKind')kind=value;return set1.call(this,location,value);};
     proto.drawElements=function(...args){if(kind===3&&model)window.__testSolarModel=model.slice();return draw.apply(this,args);};
-    proto.uniform3fv=function(location,value){if(names.get(location)==='uEye'){window.__testEye=Array.from(value);window.__testFrame=(window.__testFrame||0)+1;}return set3.call(this,location,value);};
+    proto.uniform3fv=function(location,value){if(names.get(location)==='uEye'){window.__testEye=(document.querySelector("#gl").heliosFrame?.worldEye||Array.from(value)).slice();window.__testFrame=(window.__testFrame||0)+1;}return set3.call(this,location,value);};
   },fallback);
   await page.goto(url);
   await page.waitForFunction(()=>document.querySelector('#renderStatus').textContent.includes('جاهز'),{},{timeout:30000});
@@ -237,7 +246,7 @@ async function checkFree(page,mobile=false){
   const rotated=await matrix(page);assert.ok(distance(orientation.slice(0,12),rotated.slice(0,12))>.01,'Look direction changes');
   assert.ok(distance(starsBefore,await page.evaluate(()=>window.__testStarVP.slice()))>.01,'Star field follows camera orientation');
   assert.ok(distance(moved,await cameraEye(page))<.001,'Looking around does not orbit or translate the camera');
-  await page.locator('#freeFaster').click();assert.match(await page.locator('#freeSpeed').textContent(),/12 U\/s/);
+  await page.locator('#freeFaster').click();assert.match(await page.locator('#freeSpeed').textContent(),/12 m\/s/);
   await page.locator('#freeHide').click();assert.equal(await page.locator('#freeControls').isVisible(),false);
   await page.locator('#freeQuick').click();assert.equal(await page.locator('#freeControls').isVisible(),true);
   await page.screenshot({path:'artifacts/free-flight-'+view.width+'.png'});
@@ -246,11 +255,11 @@ async function checkFree(page,mobile=false){
     await page.keyboard.down('ArrowLeft');await page.waitForTimeout(700);await page.keyboard.up('ArrowLeft');await nextFrame(page);
     assert.ok(distance(beforeLook.slice(0,12),(await matrix(page)).slice(0,12))>.2,'Held arrow rotates continuously without canvas focus');
     assert.ok(distance(beforeTurn,await cameraEye(page))<.001);
-    await page.keyboard.press('Equal');assert.match(await page.locator('#freeSpeed').textContent(),/24 U\/s/);
-    await page.keyboard.press('Minus');assert.match(await page.locator('#freeSpeed').textContent(),/12 U\/s/);
-    await page.keyboard.down('ShiftLeft');assert.match(await page.locator('#freeSpeed').textContent(),/48 U\/s/);
-    await page.keyboard.down('c');assert.match(await page.locator('#freeSpeed').textContent(),/3 U\/s/);
-    await page.keyboard.up('c');await page.keyboard.up('ShiftLeft');assert.match(await page.locator('#freeSpeed').textContent(),/12 U\/s/);
+    await page.keyboard.press('Equal');assert.match(await page.locator('#freeSpeed').textContent(),/24 m\/s/);
+    await page.keyboard.press('Minus');assert.match(await page.locator('#freeSpeed').textContent(),/12 m\/s/);
+    await page.keyboard.down('ShiftLeft');assert.match(await page.locator('#freeSpeed').textContent(),/48 m\/s/);
+    await page.keyboard.down('c');assert.match(await page.locator('#freeSpeed').textContent(),/3 m\/s/);
+    await page.keyboard.up('c');await page.keyboard.up('ShiftLeft');assert.match(await page.locator('#freeSpeed').textContent(),/12 m\/s/);
     // AZERTY and Arabic: the physical code, not the typed character, determines movement.
     const physicalStart=await cameraEye(page);
     await page.evaluate(()=>document.dispatchEvent(new KeyboardEvent('keydown',{code:'KeyW',key:'z',bubbles:true,cancelable:true})));
@@ -346,7 +355,7 @@ async function downloadSession(page){
   assert.match(download.suggestedFilename(),/^helios-.*\.json$/);
   const data=JSON.parse(await readFile(await download.path(),'utf8'));
   assert.equal(data.schema,'helios.session.v1');
-  assert.equal(data.app.version,'4.0.0-alpha.1');assert.equal(data.app.build,'19');
+  assert.equal(data.app.version,'4.0.0-alpha.2');assert.equal(data.app.build,'20');
   assert.ok(data.performance_samples.every(p=>p.render_metric_frames===p.frames&&p.render_metrics&&p.render_metrics.draw_calls>0&&p.render_metrics.culled<=p.render_metrics.objects&&p.render_metrics.cpu_submit_ms>=0));
   assert.ok(Number.isFinite(data.session.summary.distance_units.inside));
   assert.ok(Number.isFinite(data.session.summary.distance_units.free));
@@ -360,7 +369,7 @@ async function downloadSession(page){
   assert.ok(data.samples.every(s=>s.camera.position.every(Number.isFinite)));
   assert.ok(data.performance_samples.every(p=>['reference','optimized'].includes(p.start_context.earth_shader)&&p.start_context.earth_maps&&p.render_metrics.earth_mesh_draws>=0));
   assert.ok(data.environment.earth_maps.day);assert.equal(data.environment.moon_map.status,'ready');
-  const celestial=data.environment.celestial_model;assert.equal(celestial.starfield,'direction_only');assert.ok(Math.abs(celestial.moon_radius_units/celestial.earth_radius_units-1737.4/6371)<1e-9);assert.ok(Math.abs(celestial.earth_moon_distance_units/celestial.earth_radius_units-384400/6371)<1e-9);assert.equal(celestial.earth_moon_distance_scale,1);assert.ok(Math.abs(celestial.sun_radius_units/celestial.earth_radius_units-695700/6371)<1e-9);assert.ok(Math.abs(celestial.earth_sun_distance_units/celestial.earth_radius_units-149597870.7/6371)<1e-8);assert.equal(celestial.sun_render_pass,"camera_relative_angular");
+  const celestial=data.environment.celestial_model;assert.equal(celestial.starfield,'direction_only');assert.ok(Math.abs(celestial.moon_radius_units/celestial.earth_radius_units-1737.4/6371)<1e-9);assert.ok(Math.abs(celestial.earth_moon_distance_units/celestial.earth_radius_units-384400/6371)<1e-9);assert.equal(celestial.earth_moon_distance_scale,1);assert.ok(Math.abs(celestial.sun_radius_units/celestial.earth_radius_units-695700/6371)<1e-9);assert.ok(Math.abs(celestial.earth_sun_distance_units/celestial.earth_radius_units-149597870.7/6371)<1e-8);assert.equal(celestial.station_altitude_m,400000);assert.equal(celestial.astronomical_km_per_unit,.001);assert.equal(celestial.coordinate_system,"station_centered_metres");assert.equal(celestial.sun_render_pass,"camera_relative_angular");
   return data;
 }
 async function checkSession(page){
@@ -589,15 +598,15 @@ try{
     assert.equal(await page.locator('#pilot').getAttribute('aria-pressed'),'false');
     if(view==='sun'){await page.waitForFunction(()=>document.querySelector('#sunGuide').classList.contains('hidden')&&window.__testSolarModel);const m=await page.evaluate(()=>window.__testSolarModel.slice());const ratio=Math.hypot(m[0],m[1],m[2])/Math.hypot(m[12],m[13],m[14]);assert.ok(2*Math.asin(ratio)*180/Math.PI>.52&&2*Math.asin(ratio)*180/Math.PI<.54,'Rendered Sun has physical angular diameter');}
     if(view==='moon'){
-      const v=[.28,.07,-.96],length=Math.hypot(...v),moon=[-30,-29,-39].map((x,i)=>x+v[i]/length*26*384400/6371);
-      await page.waitForFunction(m=>{const e=window.__testEye;return e&&Math.abs(Math.hypot(...e.map((x,i)=>x-m[i]))-26)<.1;},moon);
+      const v=[.28,.07,-.96],length=Math.hypot(...v),e=[-30,-29,-39],el=Math.hypot(...e),moon=e.map((x,i)=>x/el*6771000+v[i]/length*384400000);
+      await page.waitForFunction(m=>{const e=window.__testEye;return e&&Math.abs(Math.hypot(...e.map((x,i)=>x-m[i]))-1737400*3.67)<1;},moon);
       await page.locator('#sunGuide').waitFor({state:'visible'});
       const px=await capturePixels(page);assert.equal(px.error,0);assert.ok(px.lit>px.total*.015,'Moon view must render lit pixels');
     }
     await page.screenshot({path:'artifacts/'+view+'.png'});
   }
   await action(page,'freeCamera');await nextFrame(page);
-  const farOrigin=await cameraEye(page),farStars=await page.evaluate(()=>window.__testStarVP.slice());
+  const farOrigin=await cameraEye(page),farStars=await page.evaluate(()=>window.__testStarVP.slice());const diagnostic=await page.locator("#gl").evaluate(c=>c.heliosFrame);assert.ok(diagnostic.localEye.every(v=>Math.abs(v)<=512));assert.equal(diagnostic.stationVisible,false);
   assert.ok(Math.hypot(...farOrigin)>180,'Lunar free flight starts beyond the former world limit');
   await page.locator('#gl').focus();await page.keyboard.down('d');await page.waitForTimeout(700);await page.keyboard.up('d');await nextFrame(page);
   const farMoved=await cameraEye(page);assert.ok(Math.hypot(...farMoved)>180&&distance(farOrigin,farMoved)>.15,'Free flight remains continuous beyond old range');
