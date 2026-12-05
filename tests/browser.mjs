@@ -90,6 +90,13 @@ const upSun=sunGuidePosition([0,2,0,1],800,600);assert.ok(upSun.y<300&&upSun.ang
 const leftBehind=sunGuidePosition([-2,0,0,-1],800,600);assert.ok(leftBehind.x<400&&leftBehind.behind);
 const directlyBehind=sunGuidePosition([0,0,0,-1],800,600);assert.ok(directlyBehind.behind&&directlyBehind.y<300&&Number.isFinite(directlyBehind.angle));
 console.log('PASS: vertical look and offscreen sun bearing including behind-camera case');
+const nav=productionFunction('navigationSolution','navigationSpeedLimit',['sub','mul','dot'],[(a,b)=>a.map((x,i)=>x-b[i]),(a,k)=>a.map(x=>x*k),(a,b)=>a.reduce((s,x,i)=>s+x*b[i],0)]);
+const navLimit=productionFunction('navigationSpeedLimit','selectedNavigation');
+const destination={position:[1000,0,0],radius:100,arrival:20,reachable:true};
+const approach=nav([0,0,0],[10,0,0],destination);assert.equal(approach.centerDistance,1000);assert.equal(approach.surfaceDistance,900);assert.equal(approach.remaining,880);assert.equal(approach.closing,10);assert.equal(approach.eta,88);
+assert.equal(nav([0,0,0],[-10,0,0],destination).eta,null);assert.equal(nav([0,0,0],[0,10,0],destination).eta,null);assert.equal(nav([880,0,0],[0,0,0],destination).arrived,true);assert.equal(nav([0,0,0],[10,0,0],{...destination,reachable:false}).eta,null);
+assert.equal(navLimit(100,300),20);assert.equal(navLimit(0,300),.5);assert.equal(navLimit(100,6),6);
+console.log('PASS: navigation distances, closing velocity, ETA and approach limit');
 console.log('PASS: continuous keyboard look and speed modifiers');
 const inertialAdvance=productionFunction('inertialAdvance','freeStep',['mul','add'],[(a,k)=>a.map(v=>v*k),(a,b)=>a.map((v,i)=>v+b[i])]);
 for(const hz of [30,60,144]){let v=[0,0,0],x=0;for(let i=0;i<hz/2;i++){const step=inertialAdvance(v,[1,0,0],12,1/hz);v=step.velocity;x+=step.delta[0];}assert.ok(Math.abs(v[0]-12)<1e-8);assert.ok(Math.abs(x-3)<1e-8);const coast=inertialAdvance(v,[0,0,0],6,.5);assert.deepEqual(coast.velocity,v);assert.ok(Math.abs(coast.delta[0]-6)<1e-8);}
@@ -355,7 +362,7 @@ async function downloadSession(page){
   assert.match(download.suggestedFilename(),/^helios-.*\.json$/);
   const data=JSON.parse(await readFile(await download.path(),'utf8'));
   assert.equal(data.schema,'helios.session.v1');
-  assert.equal(data.app.version,'4.0.0-alpha.2');assert.equal(data.app.build,'20');
+  assert.equal(data.app.version,'4.0.0-alpha.3');assert.equal(data.app.build,'21');
   assert.ok(data.performance_samples.every(p=>p.render_metric_frames===p.frames&&p.render_metrics&&p.render_metrics.draw_calls>0&&p.render_metrics.culled<=p.render_metrics.objects&&p.render_metrics.cpu_submit_ms>=0));
   assert.ok(Number.isFinite(data.session.summary.distance_units.inside));
   assert.ok(Number.isFinite(data.session.summary.distance_units.free));
@@ -611,6 +618,16 @@ try{
   await page.locator('#gl').focus();await page.keyboard.down('d');await page.waitForTimeout(700);await page.keyboard.up('d');await nextFrame(page);
   const farMoved=await cameraEye(page);assert.ok(Math.hypot(...farMoved)>180&&distance(farOrigin,farMoved)>.15,'Free flight remains continuous beyond old range');
   assert.deepEqual(await page.evaluate(()=>window.__testStarVP.slice()),farStars,'Distant free flight preserves star direction matrix');
+  await tab(page,'settings');await page.locator('#navTarget').selectOption('station');await page.locator('#navAssist').selectOption('on');await close(page);
+  await page.locator('#navPanel').waitFor({state:'visible'});assert.match(await page.locator('#navName').textContent(),/HELIOS/);
+  await page.locator('#navAlign').click();await nextFrame(page);
+  assert.equal(await page.locator('#navMarker').getAttribute('data-onscreen'),'true');const marker=await page.locator('#navMarker').boundingBox();const viewport=page.viewportSize();assert.ok(Math.abs(marker.x+marker.width/2-viewport.width/2)<40&&Math.abs(marker.y+marker.height/2-viewport.height/2)<40,'Remote station is marked near reticle after alignment');
+  assert.match(await page.locator('#navETA').textContent(),/لا اقتراب فعلي/);
+  await page.keyboard.down('w');await page.waitForTimeout(700);await page.keyboard.up('w');await nextFrame(page);
+  assert.ok(Math.hypot(...await cameraEye(page))<Math.hypot(...farMoved),'Aligned forward motion approaches station');
+  await page.screenshot({path:'artifacts/navigation-station.png'});
+  await tab(page,'settings');await page.locator('#navTarget').selectOption('sun');await close(page);await page.locator('#navAlign').click();await nextFrame(page);assert.match(await page.locator('#navETA').textContent(),/غير متاح/);assert.equal(await page.locator('#navMarker').getAttribute('data-onscreen'),'true');
+  await tab(page,'settings');await page.locator('#navTarget').selectOption('none');await page.locator('#navAssist').selectOption('off');await close(page);await nextFrame(page);assert.equal(await page.locator('#navPanel').isVisible(),false);
   assert.equal((await capturePixels(page)).error,0);await page.screenshot({path:'artifacts/lunar-free-flight.png'});
   await page.close();
   for(const [name,viewport] of [['portrait',{width:390,height:844}],['landscape',{width:760,height:360}]]){
