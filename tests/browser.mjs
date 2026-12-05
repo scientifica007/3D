@@ -65,6 +65,14 @@ assert.equal(flightSpeed(200,true,false,false),384);assert.equal(flightSpeed(.9,
 const lookAdvance=productionFunction('lookAdvance','rollAdvance');
 for(const hz of [30,60,144]){const held=new Map([['ArrowLeft',0]]);let total=0;for(let i=0;i<hz;i++)total+=lookAdvance(held,1/hz)[0];assert.ok(Math.abs(total-1.23)<1e-9,'Frame-rate-independent keyboard look');}
 assert.deepEqual(lookAdvance(new Map([['ArrowLeft',0],['ArrowRight',0]]),.5),[0,0]);
+for(const hz of [30,60,144]){for(const [key,sign] of [['ArrowUp',-1],['ArrowDown',1]]){const held=new Map([[key,0]]);let angle=0;for(let i=0;i<hz;i++)angle+=lookAdvance(held,1/hz)[1];assert.ok(Math.abs(angle-sign*1.23)<1e-9,'Vertical camera direction and cadence');}}
+const sunGuidePosition=productionFunction('sunGuidePosition','updateSunGuide');
+assert.equal(sunGuidePosition([0,0,0,1],800,600),null);
+const rightSun=sunGuidePosition([2,0,0,1],800,600);assert.ok(rightSun.x>400&&Math.abs(rightSun.angle-Math.PI/2)<1e-9&&!rightSun.behind);
+const upSun=sunGuidePosition([0,2,0,1],800,600);assert.ok(upSun.y<300&&upSun.angle===0);
+const leftBehind=sunGuidePosition([-2,0,0,-1],800,600);assert.ok(leftBehind.x<400&&leftBehind.behind);
+const directlyBehind=sunGuidePosition([0,0,0,-1],800,600);assert.ok(directlyBehind.behind&&directlyBehind.y<300&&Number.isFinite(directlyBehind.angle));
+console.log('PASS: vertical look and offscreen sun bearing including behind-camera case');
 console.log('PASS: continuous keyboard look and speed modifiers');
 const inertialAdvance=productionFunction('inertialAdvance','freeStep',['mul','add'],[(a,k)=>a.map(v=>v*k),(a,b)=>a.map((v,i)=>v+b[i])]);
 for(const hz of [30,60,144]){let v=[0,0,0],x=0;for(let i=0;i<hz/2;i++){const step=inertialAdvance(v,[1,0,0],12,1/hz);v=step.velocity;x+=step.delta[0];}assert.ok(Math.abs(v[0]-12)<1e-8);assert.ok(Math.abs(x-3)<1e-8);const coast=inertialAdvance(v,[0,0,0],6,.5);assert.deepEqual(coast.velocity,v);assert.ok(Math.abs(coast.delta[0]-6)<1e-8);}
@@ -199,6 +207,7 @@ async function checkFree(page,mobile=false){
   const entered=await cameraEye(page),entryError=distance(origin,entered);const starsBefore=await page.evaluate(()=>window.__testStarVP.slice());
   console.log('Free flight entry:',page.viewportSize(),{origin,entered,entryError});
   assert.ok(entryError<.001,'Entering free flight preserves camera position');
+  if(!mobile){const original=await matrix(page);await page.keyboard.press('ArrowUp');await nextFrame(page);const up=await matrix(page);assert.ok(up[7]>original[7]+.01,'Up looks up in actual camera projection');await page.keyboard.press('ArrowDown');await nextFrame(page);assert.ok(distance(original,await matrix(page))<.001,'Down restores the original camera angle');}
   await fullCanvas(page);
   if(mobile){
     const touch=await page.context().newCDPSession(page),b=await page.locator('[data-fly="forward"]').boundingBox(),x=Math.round(b.x+b.width/2),y=Math.round(b.y+b.height/2);
@@ -291,7 +300,11 @@ async function checkInterior(page){
   assert.ok(contact[2]>=5.82-1e-5&&contact[2]<=5.845+1e-5,'Closed door stops actual camera at the collision boundary');
   console.log('Closed-door contact:',contact);
   assert.match(await page.locator('#interiorPrompt').textContent(),/فتح/);
-  await page.locator('#interiorAction').click();await nextFrame(page);
+  await page.locator('#interiorAction').waitFor({state:'visible'});
+  await page.keyboard.down('Space');await page.keyboard.down('Space');await nextFrame(page);await page.keyboard.up('Space');
+  await page.waitForFunction(()=>document.querySelector('#interiorPrompt').textContent.includes('إغلاق'));
+  assert.ok(distance(contact,await cameraEye(page))<.001,'Space activates visible door once without moving camera');
+  assert.equal(await page.locator('#sunGuide').isVisible(),false,'No solar guidance indoors');
   // Approach the outer hatch while the inner door is open, then verify the interlock.
   await page.locator('#gl').focus();await page.keyboard.down('s');
   await page.waitForFunction(()=>window.__testEye[2]>6.23,{},{timeout:15000});await page.keyboard.up('s');
@@ -311,7 +324,7 @@ async function checkInterior(page){
   await page.waitForFunction(()=>document.querySelector('#interiorHud').classList.contains('hidden'),{},{timeout:10000});
   await page.waitForFunction(()=>window.__testEye[2]>7.3);
   await page.locator('#hatchEntry').waitFor({state:'visible'});
-  await page.locator('#hatchEntry').click();
+  await page.keyboard.press('Space');
   await page.waitForFunction(()=>!document.querySelector('#interiorHud').classList.contains('hidden'));
   await action(page,'freeCamera');
   assert.equal(await page.locator('#interiorHud').isVisible(),false);
@@ -323,7 +336,7 @@ async function downloadSession(page){
   assert.match(download.suggestedFilename(),/^helios-.*\.json$/);
   const data=JSON.parse(await readFile(await download.path(),'utf8'));
   assert.equal(data.schema,'helios.session.v1');
-  assert.equal(data.app.version,'3.8.0');assert.equal(data.app.build,'17');
+  assert.equal(data.app.version,'3.8.1');assert.equal(data.app.build,'18');
   assert.ok(data.performance_samples.every(p=>p.render_metric_frames===p.frames&&p.render_metrics&&p.render_metrics.draw_calls>0&&p.render_metrics.culled<=p.render_metrics.objects&&p.render_metrics.cpu_submit_ms>=0));
   assert.ok(Number.isFinite(data.session.summary.distance_units.inside));
   assert.ok(Number.isFinite(data.session.summary.distance_units.free));
@@ -564,9 +577,11 @@ try{
   for(const view of ['top','planet','sun','earthMoon','moon']){
     await tab(page,'settings');await page.locator('#camera').selectOption(view);await page.waitForTimeout(1000);
     assert.equal(await page.locator('#pilot').getAttribute('aria-pressed'),'false');
+    if(view==='sun')await page.waitForFunction(()=>document.querySelector('#sunGuide').classList.contains('hidden'));
     if(view==='moon'){
       const v=[.28,.07,-.96],length=Math.hypot(...v),moon=[-30,-29,-39].map((x,i)=>x+v[i]/length*26*384400/6371*.2);
       await page.waitForFunction(m=>{const e=window.__testEye;return e&&Math.abs(Math.hypot(...e.map((x,i)=>x-m[i]))-26)<.1;},moon);
+      await page.locator('#sunGuide').waitFor({state:'visible'});
       const px=await capturePixels(page);assert.equal(px.error,0);assert.ok(px.lit>px.total*.015,'Moon view must render lit pixels');
     }
     await page.screenshot({path:'artifacts/'+view+'.png'});
