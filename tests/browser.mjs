@@ -62,10 +62,15 @@ assert.throws(()=>shaderVariant('invalid'));
 const flightSpeed=productionFunction('flightSpeed','effectiveFlightSpeed');
 assert.equal(flightSpeed(6,true,false,false),24);assert.equal(flightSpeed(6,true,true,false),1.5);
 assert.equal(flightSpeed(200,true,false,false),384);assert.equal(flightSpeed(.9,false,true,true),.225);
-const lookAdvance=productionFunction('lookAdvance','freeStep');
+const lookAdvance=productionFunction('lookAdvance','rollAdvance');
 for(const hz of [30,60,144]){const held=new Map([['ArrowLeft',0]]);let total=0;for(let i=0;i<hz;i++)total+=lookAdvance(held,1/hz)[0];assert.ok(Math.abs(total-1.23)<1e-9,'Frame-rate-independent keyboard look');}
 assert.deepEqual(lookAdvance(new Map([['ArrowLeft',0],['ArrowRight',0]]),.5),[0,0]);
 console.log('PASS: continuous keyboard look and speed modifiers');
+const inertialAdvance=productionFunction('inertialAdvance','freeStep',['mul','add'],[(a,k)=>a.map(v=>v*k),(a,b)=>a.map((v,i)=>v+b[i])]);
+for(const hz of [30,60,144]){let v=[0,0,0],x=0;for(let i=0;i<hz/2;i++){const step=inertialAdvance(v,[1,0,0],12,1/hz);v=step.velocity;x+=step.delta[0];}assert.ok(Math.abs(v[0]-12)<1e-8);assert.ok(Math.abs(x-3)<1e-8);const coast=inertialAdvance(v,[0,0,0],6,.5);assert.deepEqual(coast.velocity,v);assert.ok(Math.abs(coast.delta[0]-6)<1e-8);}
+const axes=productionFunction('cameraAxes','view',['norm','cross','add','mul'],[a=>a.map(x=>x/Math.hypot(...a)),(a,b)=>[a[1]*b[2]-a[2]*b[1],a[2]*b[0]-a[0]*b[2],a[0]*b[1]-a[1]*b[0]],(a,b)=>a.map((v,i)=>v+b[i]),(a,k)=>a.map(v=>v*k)]);
+const rolled=axes([0,0,1],Math.PI/2);assert.ok(Math.abs(rolled.right[1]-1)<1e-9&&Math.abs(rolled.up[0]+1)<1e-9);
+console.log('PASS: inertial acceleration and coast at three cadences; camera roll basis');
 const powerPolicy=productionFunction('powerPolicy','equipmentAvailable');
 const equipmentAvailable=productionFunction('equipmentAvailable','stats');
 assert.equal(powerPolicy('normal',0,-1),'emergency');
@@ -240,6 +245,19 @@ async function checkFree(page,mobile=false){
     await page.keyboard.down('w');await page.keyboard.press('m');await page.keyboard.up('w');
     await nextFrame(page);const paused=await cameraEye(page);await nextFrame(page);assert.ok(distance(paused,await cameraEye(page))<.001,'Opening menu clears held keys');
     await page.keyboard.press('Escape');
+    const rollBefore=await matrix(page),rollEye=await cameraEye(page);
+    await page.keyboard.down('j');await page.waitForTimeout(650);await page.keyboard.up('j');await nextFrame(page);
+    assert.ok(distance(rollBefore.slice(0,12),(await matrix(page)).slice(0,12))>.15,'Roll changes orientation');
+    assert.ok(distance(rollEye,await cameraEye(page))<.001);await page.keyboard.press('u');await nextFrame(page);
+    assert.ok(distance(rollBefore,await matrix(page))<.001,'Level restores zero roll');
+    await page.keyboard.press('g');assert.equal(await page.locator('#flightMode').inputValue(),'inertial');
+    await page.keyboard.down('w');await page.waitForTimeout(650);await page.keyboard.up('w');await nextFrame(page);const coastStart=await cameraEye(page);
+    await page.waitForTimeout(500);await nextFrame(page);assert.ok(distance(coastStart,await cameraEye(page))>.15,'Inertial flight continues after release');
+    await page.keyboard.press('b');await nextFrame(page);const braked=await cameraEye(page);await nextFrame(page);assert.ok(distance(braked,await cameraEye(page))<.001,'Brake cancels drift');
+    await page.keyboard.press('g');assert.equal(await page.locator('#flightMode').inputValue(),'direct');
+    await tab(page,'settings');await page.locator('#keyBindings').evaluate(e=>e.parentElement.open=true);await page.locator('#keyBindings select[data-action="KeyW"]').selectOption('KeyI');await close(page);
+    const remapStart=await cameraEye(page);await page.keyboard.down('i');await page.waitForTimeout(500);await page.keyboard.up('i');await nextFrame(page);assert.ok(distance(remapStart,await cameraEye(page))>.15,'Remapped key moves the camera');
+    await tab(page,'settings');await page.locator('#resetBindings').click();await close(page);
     await page.keyboard.press('v');await nextFrame(page);
   }else await action(page,'freeCamera');await nextFrame(page);
   assert.equal(await page.locator('#freeControls').isVisible(),false);
@@ -305,7 +323,7 @@ async function downloadSession(page){
   assert.match(download.suggestedFilename(),/^helios-.*\.json$/);
   const data=JSON.parse(await readFile(await download.path(),'utf8'));
   assert.equal(data.schema,'helios.session.v1');
-  assert.equal(data.app.version,'3.7.0');assert.equal(data.app.build,'16');
+  assert.equal(data.app.version,'3.8.0');assert.equal(data.app.build,'17');
   assert.ok(data.performance_samples.every(p=>p.render_metric_frames===p.frames&&p.render_metrics&&p.render_metrics.draw_calls>0&&p.render_metrics.culled<=p.render_metrics.objects&&p.render_metrics.cpu_submit_ms>=0));
   assert.ok(Number.isFinite(data.session.summary.distance_units.inside));
   assert.ok(Number.isFinite(data.session.summary.distance_units.free));
